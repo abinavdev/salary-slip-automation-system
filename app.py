@@ -31,6 +31,7 @@ from utils.sample_templates import (
     build_employee_sample_workbook,
     build_salary_sample_workbook,
 )
+from utils.email_sender import email_is_configured
 from utils.slip_service import process_one_slip
 from utils.ui_helpers import is_action_flash
 
@@ -105,15 +106,7 @@ def register_routes(app: Flask) -> None:
             Path(app.config["UPLOAD_FOLDER"])
         )
         checks["pdf_folder"] = verify_writable_directory(Path(app.config["PDF_FOLDER"]))
-        resend_key = os.getenv("RESEND_API_KEY", "").strip()
-        if resend_key:
-            checks["email_config"] = bool(
-                os.getenv("RESEND_FROM_EMAIL", "onboarding@resend.dev").strip()
-            )
-        else:
-            checks["email_config"] = bool(os.getenv("SENDGRID_API_KEY")) and bool(
-                os.getenv("FROM_EMAIL")
-            )
+        checks["email_config"] = email_is_configured()
 
         core_ok = checks["database"] and checks["pdf_folder"] and checks["upload_folder"]
         healthy = core_ok and checks["email_config"]
