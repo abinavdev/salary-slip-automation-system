@@ -256,12 +256,21 @@ def register_routes(app: Flask) -> None:
             return redirect(url_for("employees_page"))
 
         try:
+            if SalaryRecord.query.filter_by(employee_id=employee_id).first() is not None:
+                flash(
+                    "This employee has salary records. Review them in Salary Records "
+                    "before deleting the employee.",
+                    "warning",
+                )
+                return redirect(url_for("salary_records_page"))
+
             db.session.delete(employee)
             db.session.commit()
             flash(f"Employee {employee_id} deleted successfully.", "success")
-        except Exception as exc:
+        except Exception:
             db.session.rollback()
-            flash(f"Failed to delete employee: {exc}", "danger")
+            logging.getLogger(__name__).exception("Employee deletion failed for %s", employee_id)
+            flash("Could not delete this employee. No records were removed.", "danger")
 
         return redirect(url_for("employees_page"))
 
