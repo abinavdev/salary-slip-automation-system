@@ -4,8 +4,11 @@ import base64
 import json
 import logging
 import os
+from email.message import EmailMessage
+from email.utils import formataddr
 from pathlib import Path
-from urllib.error import HTTPError as ResendHTTPError, URLError
+from urllib.parse import urlencode
+from urllib.error import HTTPError as APIHTTPError, URLError
 from urllib.request import Request, urlopen
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -115,7 +118,7 @@ def _send_with_resend(api_key, to_email, subject, plain_content, html_content,
         message_id = result.get("id")
         if not message_id:
             return False, "Resend response did not contain a message ID."
-    except ResendHTTPError as exc:
+    except APIHTTPError as exc:
         body = exc.read(4096)
         try:
             detail = json.loads(body).get("message") or exc.reason
@@ -130,6 +133,89 @@ def _send_with_resend(api_key, to_email, subject, plain_content, html_content,
         return False, "Could not attach the PDF or complete the Resend request."
 
     logger.info("Resend accepted salary slip | message_id=%s", message_id)
+    return True, None
+
+
+def _gmail_config():
+    return {
+        key: os.getenv(key, "").strip()
+        for key in ("GMAIL_FROM_EMAIL", "GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN")
+    }
+
+
+def email_is_configured():
+    gmail = _gmail_config()
+    if gmail["GMAIL_FROM_EMAIL"]:
+        return all(gmail.values())
+    if os.getenv("RESEND_API_KEY", "").strip():
+        return bool(os.getenv("RESEND_FROM_EMAIL", "onboarding@resend.dev").strip())
+    return all(_get_sendgrid_config())
+
+
+def _send_with_gmail(config, to_email, subject, plain_content, html_content,
+                     pdf_path, reply_to, sender_name):
+    if not all(config.values()):
+        return False, "Gmail OAuth settings are incomplete on the server."
+    if not to_email:
+        return False, "Recipient email is empty."
+
+    stage = "message preparation"
+    try:
+        message = EmailMessage()
+        message["From"] = formataddr((sender_name or "", config["GMAIL_FROM_EMAIL"]))
+        message["To"] = to_email
+        message["Subject"] = subject
+        if reply_to:
+            message["Reply-To"] = reply_to
+        message.set_content(plain_content)
+        message.add_alternative(html_content, subtype="html")
+        if pdf_path:
+            pdf_file = Path(pdf_path)
+            message.add_attachment(
+                pdf_file.read_bytes(),
+                maintype="application",
+                subtype="pdf",
+                filename=pdf_file.name,
+            )
+
+        stage = "token refresh"
+        token_request = Request(
+            "https://oauth2.googleapis.com/token",
+            data=urlencode({
+                "client_id": config["GMAIL_CLIENT_ID"],
+                "client_secret": config["GMAIL_CLIENT_SECRET"],
+                "refresh_token": config["GMAIL_REFRESH_TOKEN"],
+                "grant_type": "refresh_token",
+            }).encode("ascii"),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        with urlopen(token_request, timeout=15) as response:
+            access_token = json.load(response)["access_token"]
+
+        stage = "send"
+        send_request = Request(
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+            data=json.dumps({
+                "raw": base64.urlsafe_b64encode(message.as_bytes()).decode("ascii"),
+            }).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+                "User-Agent": "SalarySlipAutomation/1.0",
+            },
+        )
+        with urlopen(send_request, timeout=30) as response:
+            message_id = json.load(response).get("id")
+        if not message_id:
+            return False, "Gmail API response did not contain a message ID."
+    except APIHTTPError as exc:
+        logger.warning("Gmail %s rejected | status=%s", stage, exc.code)
+        return False, f"Gmail {stage} failed (HTTP {exc.code})."
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        logger.warning("Gmail %s failed | error_type=%s", stage, type(exc).__name__)
+        return False, f"Gmail {stage} could not be completed."
+
+    logger.info("Gmail accepted salary slip | message_id=%s", message_id)
     return True, None
 
 
@@ -149,6 +235,13 @@ def send_email(
     Returns:
         tuple: (success: bool, error_message: str | None)
     """
+    gmail = _gmail_config()
+    if gmail["GMAIL_FROM_EMAIL"]:
+        return _send_with_gmail(
+            gmail, to_email, subject, plain_content, html_content,
+            pdf_path, reply_to, sender_name,
+        )
+
     resend_key = os.environ.get("RESEND_API_KEY", "").strip()
     if resend_key:
         return _send_with_resend(
