@@ -103,7 +103,11 @@ def _send_with_resend(api_key, to_email, subject, plain_content, html_content,
         request = Request(
             "https://api.resend.com/emails",
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "SalarySlipAutomation/1.0",
+            },
             method="POST",
         )
         with urlopen(request, timeout=30) as response:
@@ -112,10 +116,13 @@ def _send_with_resend(api_key, to_email, subject, plain_content, html_content,
         if not message_id:
             return False, "Resend response did not contain a message ID."
     except ResendHTTPError as exc:
+        body = exc.read(4096)
         try:
-            detail = json.load(exc).get("message", "")
+            detail = json.loads(body).get("message") or exc.reason
         except (ValueError, AttributeError):
-            detail = ""
+            detail = exc.reason
+            if b"error code: 1010" in body:
+                detail = "The API edge rejected the HTTP client (code 1010)."
         logger.warning("Resend rejected salary slip | status=%s", exc.code)
         return False, f"Resend HTTP {exc.code}: {detail[:300]}"
     except (OSError, URLError, ValueError, AttributeError) as exc:
