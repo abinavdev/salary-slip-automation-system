@@ -93,7 +93,7 @@ def register_routes(app: Flask) -> None:
             "database": False,
             "upload_folder": False,
             "pdf_folder": False,
-            "sendgrid_config": False,
+            "email_config": False,
         }
         try:
             db.session.execute(text("SELECT 1"))
@@ -105,12 +105,18 @@ def register_routes(app: Flask) -> None:
             Path(app.config["UPLOAD_FOLDER"])
         )
         checks["pdf_folder"] = verify_writable_directory(Path(app.config["PDF_FOLDER"]))
-        checks["sendgrid_config"] = bool(os.getenv("SENDGRID_API_KEY")) and bool(
-            os.getenv("FROM_EMAIL")
-        )
+        resend_key = os.getenv("RESEND_API_KEY", "").strip()
+        if resend_key:
+            checks["email_config"] = bool(
+                os.getenv("RESEND_FROM_EMAIL", "onboarding@resend.dev").strip()
+            )
+        else:
+            checks["email_config"] = bool(os.getenv("SENDGRID_API_KEY")) and bool(
+                os.getenv("FROM_EMAIL")
+            )
 
         core_ok = checks["database"] and checks["pdf_folder"] and checks["upload_folder"]
-        healthy = core_ok and checks["sendgrid_config"]
+        healthy = core_ok and checks["email_config"]
         return jsonify(
             {
                 "status": "ok" if healthy else "degraded",
