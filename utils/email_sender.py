@@ -1,9 +1,12 @@
-"""Production-ready email utilities for salary slips (SendGrid API)."""
+"""Email utilities for salary slips."""
 
 import base64
+import json
 import logging
 import os
 from pathlib import Path
+from urllib.error import HTTPError as ResendHTTPError, URLError
+from urllib.request import Request, urlopen
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from python_http_client.exceptions import HTTPError
@@ -71,6 +74,58 @@ def _create_sendgrid_client(api_key: str) -> SendGridAPIClient:
     return SendGridAPIClient(api_key)
 
 
+def _send_with_resend(api_key, to_email, subject, plain_content, html_content,
+                      pdf_path, reply_to, sender_name):
+    from_email = os.getenv("RESEND_FROM_EMAIL", "onboarding@resend.dev").strip()
+    if not from_email or not to_email:
+        return False, "Resend sender or recipient email is missing."
+
+    name = (sender_name or "").strip()
+    payload = {
+        "from": f"{name} <{from_email}>" if name else from_email,
+        "to": [to_email],
+        "subject": subject,
+        "text": plain_content,
+        "html": html_content,
+    }
+    if reply_to:
+        payload["reply_to"] = reply_to
+
+    try:
+        if pdf_path:
+            pdf_file = Path(pdf_path)
+            payload["attachments"] = [{
+                "filename": pdf_file.name.replace(" ", "_"),
+                "content": base64.b64encode(pdf_file.read_bytes()).decode("ascii"),
+                "content_type": "application/pdf",
+            }]
+
+        request = Request(
+            "https://api.resend.com/emails",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(request, timeout=30) as response:
+            result = json.load(response)
+        message_id = result.get("id")
+        if not message_id:
+            return False, "Resend response did not contain a message ID."
+    except ResendHTTPError as exc:
+        try:
+            detail = json.load(exc).get("message", "")
+        except (ValueError, AttributeError):
+            detail = ""
+        logger.warning("Resend rejected salary slip | status=%s", exc.code)
+        return False, f"Resend HTTP {exc.code}: {detail[:300]}"
+    except (OSError, URLError, ValueError, AttributeError) as exc:
+        logger.warning("Resend send failed | error_type=%s", type(exc).__name__)
+        return False, "Could not attach the PDF or complete the Resend request."
+
+    logger.info("Resend accepted salary slip | message_id=%s", message_id)
+    return True, None
+
+
 def send_email(
     to_email: str,
     subject: str,
@@ -82,11 +137,18 @@ def send_email(
     sender_name: str | None = None,
 ):
     """
-    Send an email via SendGrid HTTP API (Render-friendly, no SMTP blocking).
+    Send an email via the configured HTTPS provider.
 
     Returns:
         tuple: (success: bool, error_message: str | None)
     """
+    resend_key = os.environ.get("RESEND_API_KEY", "").strip()
+    if resend_key:
+        return _send_with_resend(
+            resend_key, to_email, subject, plain_content, html_content,
+            pdf_path, reply_to, sender_name,
+        )
+
     api_key, from_email = _get_sendgrid_config()
 
     logger.info(
@@ -290,7 +352,7 @@ def send_salary_slip_email(employee, salary_record, pdf_path, pdf_password=None)
         )
         if sent:
             logger.info(
-                "Salary slip email delivered via SendGrid | employee=%s | to=%s",
+                "Salary slip email accepted by email provider | employee=%s | to=%s",
                 employee_id or employee_name,
                 recipient_email,
             )
@@ -332,14 +394,14 @@ def send_all_slips(employees_and_records, pdf_folder):
         )
         if ok:
             sent_count += 1
-            logger.info("SendGrid batch item success | employee=%s", employee_id)
+            logger.info("Email batch item success | employee=%s", employee_id)
         else:
             logger.error(
-                "SendGrid batch item failed | employee=%s | to=%s | pdf=%s",
+                "Email batch item failed | employee=%s | to=%s | pdf=%s",
                 employee_id,
                 employee.get("email"),
                 pdf_path,
             )
 
-    logger.info("SendGrid batch dispatch complete: %s/%s sent", sent_count, total_count)
+    logger.info("Email batch dispatch complete: %s/%s sent", sent_count, total_count)
     return {"sent": sent_count, "failed": total_count - sent_count, "total": total_count}
