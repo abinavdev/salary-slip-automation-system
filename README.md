@@ -10,12 +10,10 @@ An automated payroll system that generates professional PDF salary slips and ema
 
 - **App URL:** https://salary-slip-automation-system.onrender.com
 - **Admin Username:** `admin`
-- **Admin Password:** `ChangeMe@2026`
+- **Admin access:** Use the demo password shared by the project maintainer.
 
-> **Important Notes:**
->
-> - App is hosted on Render free tier — may take 30–50 seconds to load on first visit (free tier spins down after inactivity).
-> - Salary slip emails are sent via SendGrid API (free tier). Emails may occasionally land in the **spam/junk** folder — this is **not** an application bug. It is a known limitation of SendGrid's free tier when sending from a personal email address (without a verified custom domain). In a production environment with a verified business domain, emails would land directly in the inbox. Please check your spam folder if you don't see the email
+- Render's free web service may take about a minute to wake after inactivity.
+- The live demo uses **Supabase PostgreSQL** and **Gmail API**. Use fictional payroll data and a mailbox you control when testing email delivery.
 
 ---
 
@@ -40,19 +38,19 @@ This project fulfills **Task 1: Employee Salary Slip Automation System**, which 
 - Preview uploaded salary data before processing
 - Dynamic PDF salary slip generation using ReportLab
 - Net salary auto-calculation: `(Base Salary + HRA + Allowances) - Deductions`
-- Automated email dispatch with PDF attachment via SendGrid API
+- Automated email dispatch with a PDF attachment via Gmail API in the live demo
 - Professional HTML email template with employee name and payment month
 
 ### Bonus Feature
 
 - Password-protected PDF salary slips
-- Password formula: first 4 letters of name (lowercase) + birth day + birth month
+- PDF password uses the first four characters of the name after spaces are removed, in lowercase, followed by birth day and month (`DDMM`). If the date of birth is unavailable, it uses the employee ID.
 - Example: Arjun Menon born 15th June → password is `arju1506`
-- Email contains only the formula hint — not the actual password (for security)
+- The email provides instructions for opening the PDF.
 
 ### Additional Features (Beyond Requirements)
 
-- Employee management: view, edit, delete employees
+- Employee management: view, edit, and delete employees without linked salary records
 - Salary records management: view, edit, delete records
 - Email dispatch logs with timestamps and status
 - Selective sending: choose specific employees via checkboxes
@@ -60,10 +58,10 @@ This project fulfills **Task 1: Employee Salary Slip Automation System**, which 
 - Download sample Excel files directly from the app
 - Dashboard with live statistics
 - Mobile-responsive admin UI with collapsible navigation
-- PostgreSQL on Render for persistent data across redeploys (SQLite for local dev)
+- Supabase PostgreSQL for persistent demo data (SQLite by default for local development)
 - Bulk slip dispatch UX: one batch summary after all employees finish (progress bar while processing)
 - Inline empty states on list pages with call-to-action buttons (no toast spam on first login)
-- Duplicate-send safeguards: deduplicated employee selection and backend record handling
+- Employee selections are deduplicated within a request. Sending again can create a new dispatch.
 
 ---
 
@@ -75,7 +73,7 @@ This project fulfills **Task 1: Employee Salary Slip Automation System**, which 
 | Database | PostgreSQL (production) / SQLite (local dev) with SQLAlchemy ORM |
 | PDF Generation | ReportLab |
 | PDF Encryption | pikepdf |
-| Email | SendGrid API |
+| Email | Gmail API with OAuth 2.0 in the live demo. Resend and SendGrid are supported as alternatives. |
 | File Parsing | Pandas, openpyxl |
 | Frontend | HTML, CSS, Vanilla JavaScript |
 | Deployment | Render.com |
@@ -141,7 +139,7 @@ This project fulfills **Task 1: Employee Salary Slip Automation System**, which 
 ## Project Structure
 
 ```
-salary-slip-app/
+salary-slip-automation-system/
 ├── app.py                  # Main Flask app, all routes
 ├── config.py               # Configuration settings
 ├── models.py               # SQLAlchemy database models
@@ -166,7 +164,7 @@ salary-slip-app/
 │   └── email_logs.html
 ├── utils/
 │   ├── pdf_generator.py    # ReportLab PDF + pikepdf encryption
-│   ├── email_sender.py       # SendGrid API email sending
+│   ├── email_sender.py       # Gmail, Resend, and SendGrid transports
 │   ├── csv_parser.py         # Pandas file parsing
 │   ├── dob_util.py           # Date of birth parsing & validation
 │   ├── sample_templates.py   # Dynamic Excel sample downloads
@@ -189,14 +187,14 @@ Sample Excel templates are generated on demand via `/download/sample-employees` 
 ### Step 1 — Login
 
 1. Go to [https://salary-slip-automation-system.onrender.com](https://salary-slip-automation-system.onrender.com)
-2. Login with: `admin` / `ChangeMe@2026`
+2. Sign in as `admin` with the demo password shared by the project maintainer.
 
 ### Step 2 — Upload Employees
 
 1. Go to **Upload Employees**
 2. Click **Download Sample Employee Sheet** or use your own file
-3. Required columns: `Employee ID`, `Name`, `Email`, `Designation`, `Date of Birth`
-4. **Date of Birth:** Excel date cell **or** text as **DD-MM-YYYY** (e.g. `15-06-1995`)
+3. Required columns: `Employee ID`, `Name`, `Email`, `Designation`
+4. **Date of Birth** is optional. Use an Excel date cell or text in `DD-MM-YYYY` or `YYYY-MM-DD` format.
 5. Upload the file and confirm success on the dashboard
 
 ### Step 3 — Upload Salary Sheet
@@ -216,15 +214,19 @@ Sample Excel templates are generated on demand via `/download/sample-employees` 
    **Salary Slip Generation Completed**  
    Total Processed: 4 · Successfully Sent: 4 · Failed: 0
 
-4. Each successful employee receives their password-protected salary slip PDF via email
+4. The app sends each password-protected PDF to the email saved on the employee record.
 
 > **Tip:** Use **Email Logs** for per-employee send status and timestamps — not repeated on-screen toasts.
 
-> **Note on Email Delivery:** Emails are sent via SendGrid API (free tier). If the email does not appear in the inbox, please check the **spam/junk** folder. This is **not** an application bug — it is a known limitation of SendGrid free tier when used with a personal email address without a verified custom domain. In a production environment with a verified business domain, emails would land directly in the inbox.
+> **Email status:** Sent means the email provider accepted the request. It does not confirm inbox delivery.
 
 ### Step 5 — Check Email Logs
 
-1. Go to **Email Logs** to see dispatch history with timestamps and status (`success` / `failed`)
+1. Go to **Email Logs** to see dispatch history and timestamps. A failed entry stays in the history after a retry.
+
+### Deleting Employees
+
+Employees with salary records are redirected to **Salary Records** for review. The app blocks deletion while linked salary records exist.
 
 ---
 
@@ -248,12 +250,7 @@ Sample Excel templates are generated on demand via `/download/sample-employees` 
 
 Each generated salary slip is automatically password protected using **pikepdf**.
 
-**Password formula:**
-
-- First 4 letters of employee first name (lowercase) + birth day + birth month  
-- Example: Arjun Menon born on 15th June → password: `arju1506`
-
-The email sent to employees contains only the **formula hint** — never the actual password — so intercepted emails cannot be used to open the PDF.
+For a valid date of birth, use the first four characters of the employee's name after removing spaces and converting it to lowercase, followed by the two-digit day and month. For example, Arjun Menon, born 15 June, uses `arju1506`. When the date of birth is unavailable, the password is the employee ID and the email includes that ID.
 
 ---
 
@@ -269,8 +266,8 @@ The email sent to employees contains only the **formula hint** — never the act
 **1. Clone the repository**
 
 ```bash
-git clone https://github.com/abinavdev/salary-slip-app.git
-cd salary-slip-app
+git clone https://github.com/abinavdev/salary-slip-automation-system.git
+cd salary-slip-automation-system
 ```
 
 **2. Create virtual environment**
@@ -306,17 +303,15 @@ cp .env.example .env
 Fill in your values:
 
 ```env
-SECRET_KEY=your-secret-key
-SENDGRID_API_KEY=your-sendgrid-api-key
-FROM_EMAIL=your-verified-sender@example.com
+SECRET_KEY=replace-with-a-random-secret
 ADMIN_USERNAME=admin
-ADMIN_PASSWORD=ChangeMe@2026
+ADMIN_PASSWORD=replace-with-a-local-password
 FLASK_ENV=development
 ```
 
 **Database (local):** Do not set `DATABASE_URL`. The app automatically creates and uses `salary_system.db` in the project folder.
 
-**Database (optional):** To test against PostgreSQL locally, set `DATABASE_URL` to your Postgres connection string in `.env`.
+**Database (optional):** To test against PostgreSQL locally, set `DATABASE_URL` to your PostgreSQL connection string in `.env`. Use the `postgresql+psycopg2://` scheme to explicitly select the driver included in `requirements.txt`.
 
 **5. Run the app**
 
@@ -330,55 +325,33 @@ python app.py
 
 ---
 
-## Deployment
+## Live Deployment and Email Setup
 
-Deployed on **Render.com** free tier at [https://salary-slip-automation-system.onrender.com](https://salary-slip-automation-system.onrender.com).
+The Flask service runs on Render's Free plan from the `main` branch. It starts with `gunicorn app:app`. Supabase hosts the PostgreSQL database. The live service receives its connection string through `DATABASE_URL`. Uploads and generated PDFs use writable temporary storage under `INSTANCE_PATH`. The app creates missing tables at startup.
 
-### Render PostgreSQL Setup
-
-1. In the [Render Dashboard](https://dashboard.render.com), open your web service **salary-slip-automation-system**.
-2. Click **New** → **PostgreSQL** (or use the `databases` section in [`render.yaml`](render.yaml)).
-3. Name the database `salary-slip-db` (must match `render.yaml` if using Blueprint).
-4. After the database is created, go to the web service → **Environment**.
-5. Add or confirm these variables:
-   - `DATABASE_URL` — link from the PostgreSQL instance (Render sets this automatically when linked).
-   - `INSTANCE_PATH` — set to `/tmp` (writable storage for uploads and generated PDFs).
-6. Ensure secrets are set: `SECRET_KEY`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `SENDGRID_API_KEY`, `FROM_EMAIL`.
-7. **Manual deploy** or push to GitHub to trigger a redeploy.
-8. Verify: open `https://salary-slip-automation-system.onrender.com/health` — `"database": true`.
-
-Tables are created automatically on first startup via `db.create_all()`. No migration script is required for a fresh PostgreSQL database.
-
-> **Note:** Render free PostgreSQL databases expire after 90 days. Upgrade to a paid plan for long-term production use.
-
-**Environment variables set on Render:**
+The checked-in [Render blueprint](render.yaml) describes a separate deployment with Render-managed PostgreSQL and a Gunicorn config file. The existing demo uses the settings in its Render dashboard.
 
 | Variable | Purpose |
-|----------|---------|
-| `SECRET_KEY` | Flask session security |
-| `SENDGRID_API_KEY` | SendGrid API key |
-| `FROM_EMAIL` | Verified sender email in SendGrid |
-| `ADMIN_USERNAME` | Admin login username |
-| `ADMIN_PASSWORD` | Admin login password |
-| `FLASK_ENV` | `production` |
-| `DATABASE_URL` | Auto-injected PostgreSQL connection string (Render) |
-| `INSTANCE_PATH` | `/tmp` — writable path for uploads and PDFs |
+|---|---|
+| `DATABASE_URL` | Supabase PostgreSQL connection string |
+| `INSTANCE_PATH` | Writable location for uploads and generated PDFs |
+| `FLASK_ENV` | Set to `production` on Render |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | Admin sign-in |
+| `SECRET_KEY` | Flask session signing |
+| `GMAIL_FROM_EMAIL` | Gmail mailbox that authorized sending |
+| `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` | Google OAuth web client credentials |
+| `GMAIL_REFRESH_TOKEN` | Offline refresh token authorized for the Gmail send scope |
+| `FROM_EMAIL` | Optional contact and Reply-To fallback when `COMPANY_EMAIL` is unset |
 
-**Start command:** `gunicorn -c gunicorn.conf.py app:app`
+### Configure Gmail Sending
 
----
+1. Enable the [Gmail API](https://developers.google.com/workspace/gmail/api/guides/sending) in Google Cloud. Create a web OAuth client and authorize the sending mailbox for the scope `https://www.googleapis.com/auth/gmail.send` with offline access.
+2. Add all four `GMAIL_*` variables to the Render service, or to your local `.env` for local email testing. Keep credentials in environment settings or a local untracked file.
+3. After deploying, check [`/health`](https://salary-slip-automation-system.onrender.com/health) for `database: true` and `email_config: true`. That endpoint checks configuration presence. Verify actual sending with one fictional slip and a mailbox you control.
 
-## Developer Notes
+Google OAuth refresh tokens for an external app in **Testing** expire after seven days. [Google OAuth token expiration](https://developers.google.com/identity/protocols/oauth2#expiration)
 
-- Built using Visual Studio Code (VS Code) with development assistance from  Cursor AI and ChatGPT
-- All architectural decisions, debugging, and deployment handled manually
-- Tested locally on Windows, verified across desktop and mobile devices for responsive user experience, and deployed on Linux (Render)
-- SendGrid API used for reliable cloud email delivery (no SMTP port blocking)
-- PostgreSQL on Render for persistent employee/salary/email data; SQLite used automatically for local development when `DATABASE_URL` is unset
-- Render `postgres://` URLs are normalized to `postgresql://` automatically for SQLAlchemy compatibility
-- Email spam behaviour is a known limitation of SendGrid free tier with personal email addresses — **not** an application defect. Production deployment with a verified custom domain would resolve this completely.
-- Date of birth supports Excel date cells, `DD-MM-YYYY` text, and `YYYY-MM-YYYY` text with automatic conversion
-- Preview batch send: `templates/preview.html` + `utils/ui_helpers.py` (`is_action_flash`) keep the UI professional for large payroll runs
+When `GMAIL_FROM_EMAIL` is set, the app uses Gmail and requires the other three Gmail variables. Otherwise, it uses Resend if `RESEND_API_KEY` is set, or SendGrid if configured. These alternatives are not automatic retries after a Gmail failure.
 
 ---
 
